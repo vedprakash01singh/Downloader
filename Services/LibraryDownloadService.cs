@@ -124,24 +124,21 @@ public class LibraryDownloadService
         CancellationToken cancellationToken = default)
     {
         var result = new DownloadResult { LibraryId = libraryId };
-
+        int skippedCount = 0;
         try
         {
             Log("=== STARTING LIBRARY DOWNLOAD ===", logAction);
             Log($"Library ID: {libraryId}", logAction);
 
-            // Clear cache before loading if requested
             if (clearCacheBefore)
             {
                 ClearSettingsCache();
                 Log("Settings cache cleared before loading", logAction);
             }
 
-            // Load all settings once at the start
             await LoadSettingsAsync(forceReloadSettings);
             Log($"Settings loaded from database{(forceReloadSettings ? " (forced reload)" : clearCacheBefore ? " (fresh)" : " (cached)")}", logAction);
 
-            // Get all settings-dependent values once
             bool isFileStoredOnDB = IsFileStoredOnDB();
             string storagePath = GetStoragePath();
             Log($"File storage: {(isFileStoredOnDB ? "Database" : "File System")}", logAction);
@@ -150,7 +147,6 @@ public class LibraryDownloadService
                 Log($"Storage path: {storagePath}", logAction);
             }
 
-            // Get library info
             var library = await GetLibraryInfoAsync(libraryId);
             if (library == null)
             {
@@ -170,95 +166,42 @@ public class LibraryDownloadService
                 return result;
             }
 
-            // Get download path from settings
             string downloadBasePath = GetSettingValue("DownloadPath") ?? _configuration["AppSettings:DownloadPath"] ?? "C:\\Downloads";
-            
-            // Check for existing incomplete download to resume
-            string existingFolder = FindLatestDownloadFolder(downloadBasePath, libraryId);
-            DownloadProgress? progress = null;
-            string libraryPath;
-            bool isResume = false;
-
-            if (!string.IsNullOrEmpty(existingFolder))
-            {
-                progress = await LoadProgressAsync(existingFolder, logAction);
-                if (progress != null && !progress.IsCompleted)
-                {
-                    libraryPath = existingFolder;
-                    isResume = true;
-                    result.IsResumed = true;
-                    Log($"*** RESUMING INCOMPLETE DOWNLOAD ***", logAction);
-                    Log($"Found {progress.SuccessfulDocuments.Count} already downloaded documents", logAction);
-                    Log($"Found {progress.FailedDocuments.Count} previously failed documents", logAction);
-                }
-                else
-                {
-                    libraryPath = Path.Combine(downloadBasePath, $"Library_{libraryId}_{DateTime.Now:yyyyMMdd_HHmmss}");
-                    Directory.CreateDirectory(libraryPath);
-                }
-            }
-            else
-            {
-                libraryPath = Path.Combine(downloadBasePath, $"Library_{libraryId}_{DateTime.Now:yyyyMMdd_HHmmss}");
-                Directory.CreateDirectory(libraryPath);
-            }
-
-            // Initialize progress if not resuming
-            if (progress == null)
-            {
-                progress = new DownloadProgress
-                {
-                    LibraryId = libraryId,
-                    LibraryName = library.Name,
-                    DownloadPath = libraryPath,
-                    StartTime = DateTime.Now,
-                    LastUpdateTime = DateTime.Now,
-                    TotalDocuments = library.DocumentCount
-                };
-            }
-
+            string libraryPath = Path.Combine(downloadBasePath, $"Library_{libraryId}_{DateTime.Now:yyyyMMdd_HHmmss}");
+            Directory.CreateDirectory(libraryPath);
             Log($"Download path: {libraryPath}", logAction);
 
-            // Setup for parallel downloads and progress tracking
-            int batchSize = 100; // Increased from 50 for better performance
+            int batchSize = 100;
             int totalCount = library.DocumentCount;
             int totalPages = (int)Math.Ceiling((double)totalCount / batchSize);
             int processedCount = 0;
-            int successCount = progress.SuccessfulDocuments.Count; // Start with already downloaded count
-            int failedCount = progress.FailedDocuments.Count; // Start with previously failed count
-            int skippedCount = 0;
-            
-            // Create log file for errors
+            int successCount = 0;
+            int failedCount = 0;
+
             string logFilePath = Path.Combine(libraryPath, "_download_log.txt");
-            if (!isResume)
-            {
-                await System.IO.File.WriteAllTextAsync(logFilePath, $"Library Download Log - {DateTime.Now}\n");
-                await System.IO.File.AppendAllTextAsync(logFilePath, $"Library: {library.Name} (ID: {libraryId})\n");
-                await System.IO.File.AppendAllTextAsync(logFilePath, $"Total Documents: {totalCount}\n");
-                await System.IO.File.AppendAllTextAsync(logFilePath, $"Max Parallel Downloads: {maxParallelDownloads}\n\n");
-            }
-            else
-            {
-                await System.IO.File.AppendAllTextAsync(logFilePath, $"\n\n=== RESUMING DOWNLOAD - {DateTime.Now} ===\n");
-                await System.IO.File.AppendAllTextAsync(logFilePath, $"Previously downloaded: {successCount}\n");
-                await System.IO.File.AppendAllTextAsync(logFilePath, $"Previously failed: {failedCount}\n\n");
-            }
-            
+            await System.IO.File.WriteAllTextAsync(logFilePath, $"Library Download Log - {DateTime.Now}\n");
+            await System.IO.File.AppendAllTextAsync(logFilePath, $"Library: {library.Name} (ID: {libraryId})\n");
+            await System.IO.File.AppendAllTextAsync(logFilePath, $"Total Documents: {totalCount}\n");
+            await System.IO.File.AppendAllTextAsync(logFilePath, $"Max Parallel Downloads: {maxParallelDownloads}\n\n");
+
             Log($"Processing {totalPages} batches of {batchSize} documents each", logAction);
             Log($"Parallel downloads: {maxParallelDownloads}", logAction);
-            if (isResume)
-            {
-                Log($"Skipping {successCount} already downloaded documents", logAction);
-            }
 
-            // Semaphore to control parallel downloads
+            var progress = new DownloadProgress
+            {
+                LibraryId = libraryId,
+                LibraryName = library.Name,
+                DownloadPath = libraryPath,
+                StartTime = DateTime.Now,
+                LastUpdateTime = DateTime.Now,
+                TotalDocuments = totalCount
+            };
+
             using var semaphore = new SemaphoreSlim(maxParallelDownloads, maxParallelDownloads);
-            // Semaphore to control log file access (prevents file access conflicts)
             using var logSemaphore = new SemaphoreSlim(1, 1);
 
             for (int pageNo = 0; pageNo < totalPages; pageNo++)
             {
-                // Check cancellation
                 if (cancellationToken.IsCancellationRequested)
                 {
                     result.Message = "Download cancelled by user";
@@ -269,7 +212,6 @@ public class LibraryDownloadService
 
                 Log($"--- Processing batch {pageNo + 1} of {totalPages} ---", logAction);
 
-                // Load ALL document data for this batch upfront (prevents DbContext threading issues)
                 var documents = await _context.Documents
                     .Where(d => d.Folder!.LibraryId == libraryId && !d.Deleted)
                     .OrderBy(d => d.ID)
@@ -287,7 +229,6 @@ public class LibraryDownloadService
 
                 Log($"Retrieved {documents.Count} documents from batch {pageNo + 1}", logAction);
 
-                // Download in parallel with semaphore control - NO database access in parallel tasks
                 var downloadTasks = documents.Select(async doc =>
                 {
                     await semaphore.WaitAsync(cancellationToken);
@@ -296,19 +237,17 @@ public class LibraryDownloadService
                         if (cancellationToken.IsCancellationRequested)
                             return;
 
-                        // Skip if already successfully downloaded
-                        if (progress!.SuccessfulDocuments.Contains(doc.ID))
+                        if (progress.SuccessfulDocuments.Contains(doc.ID))
                         {
                             Interlocked.Increment(ref skippedCount);
-                            int currentProgress = Interlocked.Increment(ref processedCount);
-                            progressAction?.Invoke(currentProgress, totalCount);
+                            int currentSkipped = Interlocked.Increment(ref processedCount);
+                            progressAction?.Invoke(currentSkipped, totalCount);
                             return;
                         }
 
-                        // Use pre-loaded document data (no database access needed)
-                        bool success = await DownloadDocumentAsync(doc.ID, doc.Name, doc.FileId, doc.IsArchived, doc.PhysicalPath, 
+                        bool success = await DownloadDocumentAsync(doc.ID, doc.Name, doc.FileId, doc.IsArchived, doc.PhysicalPath,
                             libraryPath, isFileStoredOnDB, storagePath, logFilePath, logSemaphore);
-                        
+
                         if (success)
                         {
                             Interlocked.Increment(ref successCount);
@@ -320,10 +259,9 @@ public class LibraryDownloadService
                             Interlocked.Increment(ref failedCount);
                             progress.FailedDocuments[doc.ID] = doc.Name ?? "Unknown";
                         }
-                        
-                        // Update progress
-                        int currentCount = Interlocked.Increment(ref processedCount);
-                        progressAction?.Invoke(currentCount, totalCount);
+
+                        int currentProcessed = Interlocked.Increment(ref processedCount);
+                        progressAction?.Invoke(currentProcessed, totalCount);
                     }
                     catch (OperationCanceledException)
                     {
@@ -332,7 +270,7 @@ public class LibraryDownloadService
                     catch (Exception ex)
                     {
                         Interlocked.Increment(ref failedCount);
-                        progress!.FailedDocuments[doc.ID] = doc.Name ?? "Unknown";
+                        progress.FailedDocuments[doc.ID] = doc.Name ?? "Unknown";
                         await WriteToLogAsync(logFilePath, $"ERROR: Document ID {doc.ID}, fDocumentId (FileId): {doc.FileId}, Document Name: {doc.Name}\nException: {ex.Message}\nStack Trace: {ex.StackTrace}\n", logSemaphore);
                     }
                     finally
@@ -343,11 +281,9 @@ public class LibraryDownloadService
 
                 await Task.WhenAll(downloadTasks);
 
-                // Save progress after each batch
-                progress!.LastUpdateTime = DateTime.Now;
+                progress.LastUpdateTime = DateTime.Now;
                 await SaveProgressAsync(progress, libraryPath);
 
-                // Periodic garbage collection for large downloads (every 10 batches)
                 if ((pageNo + 1) % 10 == 0)
                 {
                     GC.Collect();
@@ -356,26 +292,15 @@ public class LibraryDownloadService
                 }
             }
 
-            // Update result with final counts
             result.SuccessCount = successCount;
             result.FailedCount = failedCount;
             result.SkippedCount = skippedCount;
 
-            // Mark progress as completed
-            progress!.IsCompleted = (failedCount == 0);
-            progress.LastUpdateTime = DateTime.Now;
-            await SaveProgressAsync(progress, libraryPath);
-
             result.IsSuccess = true;
             result.Message = $"Download completed. Success: {result.SuccessCount}, Failed: {result.FailedCount}, Skipped: {result.SkippedCount}";
-            if (isResume)
-            {
-                result.Message += " (Resumed from previous download)";
-            }
             Log("=== LIBRARY DOWNLOAD COMPLETED ===", logAction);
             Log(result.Message, logAction);
-            
-            // Clear settings cache only if requested
+
             if (clearCacheAfter)
             {
                 ClearSettingsCache();
@@ -388,8 +313,7 @@ public class LibraryDownloadService
             result.ErrorMessage = ex.Message;
             result.Message = $"Library download failed: {ex.Message}";
             Log($"=== LIBRARY DOWNLOAD FAILED: {ex.Message} ===", logAction);
-            
-            // Clear settings cache on error only if requested
+
             if (clearCacheAfter)
             {
                 ClearSettingsCache();

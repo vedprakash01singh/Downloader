@@ -1,4 +1,4 @@
-using Microsoft.EntityFrameworkCore;
+﻿using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using FileDownloader.Data;
 using FileDownloader.Services;
@@ -18,13 +18,17 @@ try
         .AddJsonFile("secrets.json", optional: true, reloadOnChange: true)
         .Build();
 
+    // Debug: Check secrets.json existence and connection string
+    Console.WriteLine("DEBUG: secrets.json exists: " + File.Exists("secrets.json"));
+    
+
     // Get connection string
     string? connectionString = configuration.GetConnectionString("DefaultConnection");
     
     if (string.IsNullOrEmpty(connectionString))
     {
         Console.ForegroundColor = ConsoleColor.Red;
-        Console.WriteLine("? ERROR: Connection string not configured!");
+        Console.WriteLine("❌ ERROR: Connection string not configured!");
         Console.ResetColor();
         Console.WriteLine();
         Console.WriteLine("Please create a 'secrets.json' file in the project root with your connection string:");

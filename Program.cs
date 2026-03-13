@@ -2,6 +2,8 @@
 using Microsoft.Extensions.Configuration;
 using FileDownloader.Data;
 using FileDownloader.Services;
+using FileDownloader.Models;
+using System.Collections.Generic;
 
 Console.WriteLine("=================================");
 Console.WriteLine("File Downloader - .NET 8");
@@ -19,7 +21,7 @@ try
         .Build();
 
     // Debug: Check secrets.json existence and connection string
-    Console.WriteLine("DEBUG: secrets.json exists: " + File.Exists("secrets.json"));
+    Console.WriteLine("DEBUG: secrets.json exists: " + System.IO.File.Exists("secrets.json"));
     
 
     // Get connection string
@@ -91,6 +93,7 @@ try
         Console.WriteLine("2. Download library by ID");
         Console.WriteLine("3. Resume interrupted download");
         Console.WriteLine("4. Exit");
+        Console.WriteLine("5. Trigger Unit Test (Download 10 Files)");
         Console.WriteLine("=====================================");
         Console.Write("Enter your choice (1-4): ");
         
@@ -113,6 +116,10 @@ try
             case "4":
                 continueRunning = false;
                 Console.WriteLine("Goodbye!");
+                break;
+
+            case "5":
+                await TriggerUnitTestAsync(downloadService);
                 break;
 
             default:
@@ -524,6 +531,48 @@ async Task ResumeDownloadAsync(LibraryDownloadService service)
     
     Console.WriteLine("====================");
     Console.WriteLine("\nCheck _download_log.txt in the output folder for details.");
+}
+
+// Triggers a unit test that attempts to download 10 files and displays the result
+async Task TriggerUnitTestAsync(LibraryDownloadService downloadService)
+{
+    Console.WriteLine();
+    Console.WriteLine("Running unit test: Download 10 files...");
+
+    int successCount = 0;
+    var testDocuments = new List<Document>();
+    for (int i = 1; i <= 10; i++)
+    {
+        testDocuments.Add(new Document { ID = i, Name = $"TestDoc{i}" });
+    }
+    foreach (var doc in testDocuments)
+    {
+        try
+        {
+            bool result = await downloadService.DownloadDocumentAsync(
+                document: doc,
+                libraryPath: "testLibPath",
+                isFileStoredOnDB: false,
+                storagePath: "testStoragePath",
+                logAction: null);
+            if (result) successCount++;
+        }
+        catch
+        {
+            // Ignore errors for this test
+        }
+    }
+    if (successCount == 10)
+    {
+        Console.ForegroundColor = ConsoleColor.Green;
+        Console.WriteLine("Unit Test Passed: All 10 files downloaded successfully.");
+    }
+    else
+    {
+        Console.ForegroundColor = ConsoleColor.Red;
+        Console.WriteLine($"Unit Test Failed: Only {successCount} out of 10 files downloaded.");
+    }
+    Console.ResetColor();
 }
 
 

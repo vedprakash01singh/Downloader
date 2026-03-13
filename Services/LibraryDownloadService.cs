@@ -395,7 +395,7 @@ public class LibraryDownloadService
             libraryPath, isFileStoredOnDB, storagePath, logFilePath, logSemaphore);
     }
 
-    private async Task<bool> DownloadDocumentAsync(Document document, string libraryPath, bool isFileStoredOnDB, string storagePath, Action<string>? logAction)
+public async Task<bool> DownloadDocumentAsync(Document document, string libraryPath, bool isFileStoredOnDB, string storagePath, Action<string>? logAction)
     {
         try
         {

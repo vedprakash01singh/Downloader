@@ -192,12 +192,28 @@ async Task DownloadLibraryAsync(LibraryDownloadService service)
         return;
     }
 
+
     Console.WriteLine();
     Console.WriteLine($"Checking Library ID: {libraryId}...");
-    
+
+
+
+    // Ask user if they want all files or only after a specific date
+    DateTime? createdAfter = null;
+    Console.Write("Do you want to download all files? (Y/N): ");
+    string? allFilesInput = Console.ReadLine();
+    if (allFilesInput?.Trim().ToUpper() == "N")
+    {
+        Console.Write("Enter date (yyyy-MM-dd) to download documents created after this date: ");
+        string? dateInput = Console.ReadLine();
+        if (!string.IsNullOrWhiteSpace(dateInput) && DateTime.TryParse(dateInput, out var dt))
+        {
+            createdAfter = dt;
+        }
+    }
+
     // Get library info first
-    var libraryInfo = await service.GetLibraryInfoAsync(libraryId);
-    
+    var libraryInfo = await service.GetLibraryInfoAsync(libraryId, createdAfter);
     if (libraryInfo == null)
     {
         Console.ForegroundColor = ConsoleColor.Red;
@@ -306,7 +322,8 @@ async Task DownloadLibraryAsync(LibraryDownloadService service)
         logAction: null, // Don't log individual files to console for large downloads
         progressAction: UpdateProgress,
         maxParallelDownloads: maxParallel,
-        cancellationToken: cancellationSource.Token);
+        cancellationToken: cancellationSource.Token,
+        createdAfter: createdAfter);
 
     cancellationSource.Cancel(); // Stop the cancel monitoring task
     await cancelTask;

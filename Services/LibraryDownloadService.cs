@@ -65,7 +65,7 @@ public class LibraryDownloadService
         return null;
     }
 
-    public async Task<LibraryInfo?> GetLibraryInfoAsync(int libraryId)
+    public async Task<LibraryInfo?> GetLibraryInfoAsync(int libraryId, DateTime? createdAfter = null)
     {
         var library = await _context.Libraries
             .Where(l => l.ID == libraryId && !l.Deleted)
@@ -74,9 +74,8 @@ public class LibraryDownloadService
                 Id = l.ID,
                 Name = l.LibraryName ?? "",
                 Description = l.Description ?? "",
-                DocumentCount = l.Folders
-                    .SelectMany(f => f.Documents)
-                    .Count(d => !d.Deleted)
+                DocumentCount = _context.Documents.Count(d => d.Folder!.LibraryId == libraryId && !d.Deleted && (
+                    !createdAfter.HasValue || d.CreatedOn > createdAfter.Value || d.Folder.CreatedOn > createdAfter.Value))
             })
             .FirstOrDefaultAsync();
 
@@ -114,14 +113,15 @@ public class LibraryDownloadService
     /// <param name="maxParallelDownloads">Maximum number of parallel downloads (1-10)</param>
     /// <param name="cancellationToken">Cancellation token to stop download</param>
     public async Task<DownloadResult> DownloadLibraryAsync(
-        int libraryId, 
+        int libraryId,
         Action<string>? logAction = null,
         bool clearCacheBefore = false,
         bool clearCacheAfter = false,
         bool forceReloadSettings = false,
         Action<int, int>? progressAction = null,
         int maxParallelDownloads = 4,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        DateTime? createdAfter = null)
     {
         var result = new DownloadResult { LibraryId = libraryId };
         int skippedCount = 0;
@@ -147,7 +147,7 @@ public class LibraryDownloadService
                 Log($"Storage path: {storagePath}", logAction);
             }
 
-            var library = await GetLibraryInfoAsync(libraryId);
+            var library = await GetLibraryInfoAsync(libraryId, createdAfter);
             if (library == null)
             {
                 result.ErrorMessage = $"Library with ID {libraryId} not found or has been deleted";
@@ -212,8 +212,13 @@ public class LibraryDownloadService
 
                 Log($"--- Processing batch {pageNo + 1} of {totalPages} ---", logAction);
 
-                var documents = await _context.Documents
-                    .Where(d => d.Folder!.LibraryId == libraryId && !d.Deleted)
+                var documentsQuery = _context.Documents
+                    .Where(d => d.Folder!.LibraryId == libraryId && !d.Deleted);
+                if (createdAfter.HasValue)
+                {
+                    documentsQuery = documentsQuery.Where(d => d.CreatedOn > createdAfter.Value);
+                }
+                var documents = await documentsQuery
                     .OrderBy(d => d.ID)
                     .Skip(pageNo * batchSize)
                     .Take(batchSize)
